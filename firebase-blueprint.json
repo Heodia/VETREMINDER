@@ -1,0 +1,45 @@
+{
+  "entities": {
+    "AdminActivity": {
+      "title": "AdminActivity",
+      "description": "Audit log entry recorded by an authenticated administrator when updating the internal knowledge repository.",
+      "type": "object",
+      "properties": {
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator performing the action."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["document_added", "document_updated", "document_deleted", "document_toggled", "reindexed"],
+          "description": "Type of administrative action performed."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Non-sensitive summary of the update (never contains raw file contents)."
+        },
+        "documentCount": {
+          "type": "integer",
+          "description": "Total active document count after the operation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of when the activity was recorded."
+        }
+      },
+      "required": ["actorUid", "action", "summary", "documentCount", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admin_activity/{activityId}": {
+      "schema": { "$ref": "#/entities/AdminActivity" },
+      "description": "Admin-only audit trail of internal knowledge repository updates."
+    }
+  }
+}

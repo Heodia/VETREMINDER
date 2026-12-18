@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'trunghuynhvet@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidAdminActivity(data) {
+      return data.keys().hasAll(['actorUid', 'action', 'summary', 'documentCount', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'action', 'summary', 'documentCount', 'createdAt'])
+        && data.actorUid is string
+        && data.actorUid.size() >= 1
+        && data.actorUid.size() <= 128
+        && data.actorUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.actorUid == request.auth.uid
+        && data.action is string
+        && data.action in ['document_added', 'document_updated', 'document_deleted', 'document_toggled', 'reindexed']
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 240
+        && data.documentCount is int
+        && data.documentCount >= 0
+        && data.documentCount <= 100000
+        && data.createdAt == request.time;
+    }
+
+    match /admin_activity/{activityId} {
+      allow get: if isVerifiedAdmin() && isValidId(activityId);
+      allow list: if isVerifiedAdmin() && resource.data.actorUid == request.auth.uid;
+      allow create: if isVerifiedAdmin() && isValidId(activityId) && isValidAdminActivity(incoming());
+      allow update, delete: if false;
+    }
+  }
+}

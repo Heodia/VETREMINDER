@@ -1,0 +1,6 @@
+{
+  "name": "Tra cứu quy trình điều trị & thuốc theo sách",
+  "description": "Chỉ tra cứu quy trình điều trị, thuốc và liều lượng dựa trên sách/tài liệu đã nạp trong ứng dụng. Tác giả: QLCN-CCCNTY.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
