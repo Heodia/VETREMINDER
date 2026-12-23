@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import {
   doc,
+  getDoc,
   getDocFromServer,
   getFirestore,
   onSnapshot,
@@ -12,7 +13,7 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { LookupCategory, LookupStats } from '../types/lookup';
+import type { LookupCategory, LookupStats, UsageDailyStats, UsageEvent } from '../types/lookup';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -24,6 +25,8 @@ const ADMIN_EMAIL = 'trunghuynhvet@gmail.com';
 const GLOBAL_STATS_COLLECTION = 'public_stats';
 const GLOBAL_STATS_DOC_ID = 'global';
 const LOOKUP_EVENTS_COLLECTION = 'lookup_events';
+const USAGE_EVENTS_COLLECTION = 'usage_events';
+const USAGE_DAILY_COLLECTION = 'usage_daily';
 const MAX_COUNTER_VALUE = 100000000;
 const REQUEST_ID_PATTERN = /^[a-zA-Z0-9_-]{8,128}$/;
 
@@ -403,4 +406,151 @@ export async function recordAdminActivity(
   } catch (error) {
     logFirestoreErrorGracefully(error, OperationType.CREATE, path);
   }
+}
+
+
+const USAGE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const USAGE_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/;
+
+function isValidUsageEvent(event: UsageEvent): boolean {
+  return REQUEST_ID_PATTERN.test(event.requestId)
+    && USAGE_DATE_PATTERN.test(event.date)
+    && USAGE_VERSION_PATTERN.test(event.appVersion)
+    && ['web', 'pc', 'android'].includes(event.platform)
+    && ['drug', 'protocol', 'other'].includes(event.category)
+    && ['found', 'not_found', 'policy_blocked'].includes(event.status);
+}
+
+function dailyCounters(event: UsageEvent): Record<string, number> {
+  return {
+    total: 1,
+    web: event.platform === 'web' ? 1 : 0,
+    pc: event.platform === 'pc' ? 1 : 0,
+    android: event.platform === 'android' ? 1 : 0,
+    drug: event.category === 'drug' ? 1 : 0,
+    protocol: event.category === 'protocol' ? 1 : 0,
+    other: event.category === 'other' ? 1 : 0,
+    found: event.status === 'found' ? 1 : 0,
+    notFound: event.status === 'not_found' ? 1 : 0,
+    policyBlocked: event.status === 'policy_blocked' ? 1 : 0,
+  };
+}
+
+/**
+ * Records one anonymous completed lookup. The usage event, daily aggregate,
+ * and (for found results) the legacy global counter are updated in one
+ * Firestore transaction. No question, answer, key, or identity is stored.
+ * Returns global stats when available; throws on transient failure so the
+ * offline queue can retry. A duplicate requestId is a successful no-op.
+ */
+export async function recordUsageEvent(
+  event: UsageEvent,
+  seedStats?: LookupStats
+): Promise<LookupStats | null> {
+  if (!isValidUsageEvent(event)) return null;
+  const usageEventRef = doc(db, USAGE_EVENTS_COLLECTION, event.requestId);
+  const dailyRef = doc(db, USAGE_DAILY_COLLECTION, event.date);
+  const statsRef = doc(db, GLOBAL_STATS_COLLECTION, GLOBAL_STATS_DOC_ID);
+  const lookupEventRef = doc(db, LOOKUP_EVENTS_COLLECTION, event.requestId);
+
+  return runTransaction(db, async (tx) => {
+    const [usageSnap, dailySnap, statsSnap, lookupSnap] = await Promise.all([
+      tx.get(usageEventRef),
+      tx.get(dailyRef),
+      tx.get(statsRef),
+      tx.get(lookupEventRef),
+    ]);
+    if (usageSnap.exists()) {
+      return statsSnap.exists() ? mapDocToLookupStats(statsSnap.data()) : null;
+    }
+
+    tx.set(usageEventRef, {
+      platform: event.platform,
+      appVersion: event.appVersion,
+      category: event.category,
+      status: event.status,
+      date: event.date,
+      createdAt: serverTimestamp(),
+    });
+
+    const increments = dailyCounters(event);
+    if (dailySnap.exists()) {
+      const current = dailySnap.data();
+      const next: Record<string, unknown> = {
+        lastEventId: event.requestId,
+        updatedAt: serverTimestamp(),
+      };
+      for (const [field, increment] of Object.entries(increments)) {
+        next[field] = toSafeCount(current[field]) + increment;
+      }
+      tx.update(dailyRef, next);
+    } else {
+      tx.set(dailyRef, {
+        date: event.date,
+        ...increments,
+        lastEventId: event.requestId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (event.status !== 'found' || lookupSnap.exists()) {
+      return statsSnap.exists() ? mapDocToLookupStats(statsSnap.data()) : null;
+    }
+
+    tx.set(lookupEventRef, {
+      category: event.category,
+      createdAt: serverTimestamp(),
+    });
+    const bucketField = getCategoryFieldName(event.category);
+    if (statsSnap.exists()) {
+      const currentData = statsSnap.data();
+      const nextBucketValue = toSafeCount(currentData[bucketField]) + 1;
+      tx.update(statsRef, {
+        [bucketField]: nextBucketValue,
+        lastEventId: event.requestId,
+        updatedAt: serverTimestamp(),
+      });
+      return mapDocToLookupStats({ ...currentData, [bucketField]: nextBucketValue });
+    }
+
+    const baseBuckets = buildInitialBuckets(seedStats, event.category);
+    const nextDoc = { ...baseBuckets, [bucketField]: baseBuckets[bucketField] + 1 };
+    tx.set(statsRef, {
+      ...nextDoc,
+      lastEventId: event.requestId,
+      updatedAt: serverTimestamp(),
+    });
+    return mapDocToLookupStats(nextDoc);
+  });
+}
+
+export function isVerifiedAdminUser(): boolean {
+  return isSignedInVerifiedAdmin();
+}
+
+function mapUsageDaily(date: string, data?: DocumentData): UsageDailyStats {
+  return {
+    date,
+    total: toSafeCount(data?.total),
+    web: toSafeCount(data?.web),
+    pc: toSafeCount(data?.pc),
+    android: toSafeCount(data?.android),
+    drug: toSafeCount(data?.drug),
+    protocol: toSafeCount(data?.protocol),
+    other: toSafeCount(data?.other),
+    found: toSafeCount(data?.found),
+    notFound: toSafeCount(data?.notFound),
+    policyBlocked: toSafeCount(data?.policyBlocked),
+    updatedAt: data ? resolveUpdatedAtIso(data.updatedAt) : '',
+  };
+}
+
+export async function fetchUsageDailyStats(dates: string[]): Promise<UsageDailyStats[]> {
+  if (!isSignedInVerifiedAdmin()) throw new Error('Chỉ quản trị viên đã xác thực mới xem được thống kê.');
+  const snapshots = await Promise.all(
+    dates.map((date) => getDoc(doc(db, USAGE_DAILY_COLLECTION, date)))
+  );
+  return dates.map((date, index) =>
+    mapUsageDaily(date, snapshots[index].exists() ? snapshots[index].data() : undefined)
+  );
 }

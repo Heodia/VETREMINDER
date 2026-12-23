@@ -1,22 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, ClipboardList, Pill, ShieldCheck } from 'lucide-react';
+import { BookOpen, ClipboardList, KeyRound, Pill, ShieldCheck } from 'lucide-react';
 import { AdminView } from './components/AdminView';
 import { DrugLookupScreen } from './components/DrugLookupScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineNoticeBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { ProtocolLookupScreen } from './components/ProtocolLookupScreen';
-import { apiUrl, isMissingNativeApiBaseUrl } from './lib/api';
+import { StandaloneSettingsView } from './components/StandaloneSettingsView';
+import { fetchLookupStats, IS_STANDALONE, isMissingNativeApiBaseUrl } from './lib/api';
+import { installUsageQueueOnlineFlush } from './lib/analytics';
 import {
   ensureGlobalLookupStatsInitialized,
   subscribeGlobalLookupStats,
 } from './lib/firebase';
 import type { LookupStats } from './types/lookup';
 
-type AppTab = 'protocol' | 'drug' | 'admin';
+type AppTab = 'protocol' | 'drug' | 'admin' | 'settings';
 
 function resolveInitialTab(): AppTab {
   if (typeof window !== 'undefined') {
-    if (window.location.pathname === '/admin') {
+    if (!IS_STANDALONE && window.location.pathname.endsWith('/admin')) {
       return 'admin';
     }
     const params = new URLSearchParams(window.location.search);
@@ -24,6 +26,7 @@ function resolveInitialTab(): AppTab {
       return 'drug';
     }
     if (params.get('tab')==='phacdo') return 'protocol';
+    if (IS_STANDALONE && params.get('tab') === 'caidat') return 'settings';
   }
   return 'drug';
 }
@@ -44,13 +47,7 @@ export default function App() {
       return;
     }
     try {
-      const res = await fetch(apiUrl('/api/stats'), { cache: 'no-store' });
-      if (!res.ok) {
-        setFallbackFailed(true);
-        return;
-      }
-      const data = (await res.json()) as Partial<LookupStats> & { stats?: LookupStats };
-      const resolved = data.stats ?? (typeof data.totalLookups === 'number' ? (data as LookupStats) : null);
+      const resolved = await fetchLookupStats();
       if (resolved && typeof resolved.totalLookups === 'number') {
         setFallbackStats(resolved);
         setFallbackFailed(false);
@@ -61,6 +58,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    installUsageQueueOnlineFlush();
+    if (IS_STANDALONE) {
+      setFirestoreStatus('error');
+      return;
+    }
     const unsubscribe = subscribeGlobalLookupStats(
       (stats) => {
         if (stats) {
@@ -83,7 +85,7 @@ export default function App() {
   }, [loadStats]);
 
   useEffect(() => {
-    if (firestoreStatus !== 'missing' || !fallbackStats || initAttemptedRef.current) {
+    if (IS_STANDALONE || firestoreStatus !== 'missing' || !fallbackStats || initAttemptedRef.current) {
       return;
     }
     initAttemptedRef.current = true;
@@ -108,6 +110,7 @@ export default function App() {
   );
 
   const lookupStats = useMemo<LookupStats | null>(() => {
+    if (IS_STANDALONE) return fallbackStats;
     if (!firestoreStats) return fallbackStats;
     if (
       firestoreStats.legacyLookups === 0 &&
@@ -131,10 +134,7 @@ export default function App() {
     }
     return firestoreStats;
   }, [firestoreStats, fallbackStats]);
-  const statsError =
-    !lookupStats &&
-    fallbackFailed &&
-    (firestoreStatus === 'error' || firestoreStatus === 'missing');
+  const statsError = !lookupStats && fallbackFailed && (IS_STANDALONE || firestoreStatus === 'error' || firestoreStatus === 'missing');
 
   useEffect(() => {
     const onPopState = () => {
@@ -147,8 +147,10 @@ export default function App() {
   const switchTab = (next: AppTab) => {
     setActiveTab(next);
     if (typeof window !== 'undefined') {
+      const base = import.meta.env.BASE_URL || '/';
+      const root = base.endsWith('/') ? base : `${base}/`;
       const targetUrl =
-        next === 'admin' ? '/admin' : next === 'drug' ? '/?tab=thuoc' : '/?tab=phacdo';
+        next === 'admin' ? `${root}admin` : next === 'settings' ? `${root}?tab=caidat` : next === 'drug' ? `${root}?tab=thuoc` : `${root}?tab=phacdo`;
       const currentUrl = window.location.pathname + window.location.search;
       if (currentUrl !== targetUrl) {
         window.history.pushState(null, '', targetUrl);
@@ -209,15 +211,15 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => switchTab('admin')}
+                  onClick={() => switchTab(IS_STANDALONE ? 'settings' : 'admin')}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeTab === 'admin'
+                    activeTab === (IS_STANDALONE ? 'settings' : 'admin')
                       ? 'bg-white text-[#0f3d3e] shadow-xs font-semibold'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <ShieldCheck className="w-4 h-4 text-[#0F766E]" aria-hidden="true" />
-                  <span>Quản trị tài liệu</span>
+                  {IS_STANDALONE ? <KeyRound className="w-4 h-4 text-[#0F766E]" aria-hidden="true" /> : <ShieldCheck className="w-4 h-4 text-[#0F766E]" aria-hidden="true" />}
+                  <span>{IS_STANDALONE ? 'Cài đặt & thống kê' : 'Quản trị tài liệu'}</span>
                 </button>
               </nav>
 
@@ -251,7 +253,8 @@ export default function App() {
               onStatsChange={handleStatsChange}
             />
           )}
-          {activeTab === 'admin' && (
+          {IS_STANDALONE && activeTab === 'settings' && <StandaloneSettingsView />}
+          {!IS_STANDALONE && activeTab === 'admin' && (
             <AdminView
               lookupStats={lookupStats}
               firestoreStats={firestoreStats}
@@ -294,15 +297,15 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => switchTab('admin')}
+              onClick={() => switchTab(IS_STANDALONE ? 'settings' : 'admin')}
               className={`min-h-[48px] h-14 flex flex-col items-center justify-center gap-0.5 text-[11.5px] font-medium rounded-xl transition-colors cursor-pointer ${
                 activeTab === 'admin'
                   ? 'text-[#0F766E] bg-teal-50/70 font-semibold'
                   : 'text-slate-600'
               }`}
             >
-              <ShieldCheck className="w-[18px] h-[18px]" aria-hidden="true" />
-              <span className="whitespace-nowrap">Quản trị tài liệu</span>
+              {IS_STANDALONE ? <KeyRound className="w-[18px] h-[18px]" aria-hidden="true" /> : <ShieldCheck className="w-[18px] h-[18px]" aria-hidden="true" />}
+              <span className="whitespace-nowrap">{IS_STANDALONE ? 'Cài đặt' : 'Quản trị tài liệu'}</span>
             </button>
           </div>
         </nav>

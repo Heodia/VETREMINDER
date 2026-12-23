@@ -3,9 +3,14 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import packageJson from './package.json';
 
 export default defineConfig(() => {
   return {
+    base: process.env.VITE_BASE_PATH || '/',
+    define: {
+      __APP_VERSION__: JSON.stringify(process.env.VITE_APP_VERSION || packageJson.version),
+    },
     plugins: [
       react(),
       tailwindcss(),

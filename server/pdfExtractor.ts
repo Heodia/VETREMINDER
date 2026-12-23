@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractText } from 'unpdf';
-import { cleanExtractedText, createDocument, db, setMeta } from './db.ts';
+import { createDocument, db, setMeta } from './db.ts';
+import { cleanExtractedText, repairVietnameseOcrText } from '../src/lib/standalone/textProcessing.ts';
 
 const SEED_DIR = process.env.SEED_DOCS_DIR
   ? path.resolve(process.env.SEED_DOCS_DIR)
@@ -20,118 +21,6 @@ export async function waitForInitialSeed(): Promise<void> {
     return;
   }
   await seedPromise;
-}
-
-const VIETNAMESE_DIACRITIC_RE =
-  /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/gi;
-
-const VIETNAMESE_OCR_TOKEN_MAP = new Map<string, string>([
-  ['vicm', 'viêm'],
-  ['Vicm', 'Viêm'],
-  ['ticm', 'tiêm'],
-  ['Ticm', 'Tiêm'],
-  ['trcn', 'trên'],
-  ['Trcn', 'Trên'],
-  ['ncn', 'nên'],
-  ['Ncn', 'Nên'],
-  ['kcm', 'kém'],
-  ['kco', 'kéo'],
-  ['nicm', 'niêm'],
-  ['Nicm', 'Niêm'],
-  ['nguycn', 'nguyên'],
-  ['Nguycn', 'Nguyên'],
-  ['chuycn', 'chuyển'],
-  ['huyct', 'huyết'],
-  ['miỗn', 'miễn'],
-  ['nhiỗm', 'nhiễm'],
-  ['nhiẽm', 'nhiễm'],
-  ['nhiôm', 'nhiễm'],
-  ['thircmg', 'thường'],
-  ['thirông', 'thường'],
-  ['thucmg', 'thường'],
-  ['thiromg', 'thường'],
-  ['thưcmg', 'thường'],
-  ['dirac', 'được'],
-  ['duac', 'được'],
-  ['xuycn', 'xuyên'],
-  ['lcn', 'lên'],
-  ['bcn', 'bên'],
-  ['loct', 'loét'],
-  ['tcn', 'tên'],
-  ['mct', 'mệt'],
-  ['chct', 'chết'],
-  ['hct', 'hết'],
-  ['mco', 'mèo'],
-  ['bco', 'béo'],
-  ['ticu', 'tiêu'],
-  ['Ncu', 'Nếu'],
-  ['Ncú', 'Nếu'],
-  ['ncu', 'nếu'],
-  ['Carc', 'Care'],
-  ['KẸNH', 'BỆNH'],
-  ['BẸNH', 'BỆNH'],
-  ['CHỎ', 'CHÓ'],
-  ['CHỒ', 'CHÓ'],
-  ['PHẨN', 'PHẦN'],
-  ['QƯẲN', 'QUẢN'],
-  ['ghỏ', 'ghẻ'],
-  ['ghc', 'ghẻ'],
-  ['quc', 'què'],
-  ['xct', 'xét'],
-  ['kicm', 'kiểm'],
-  ['kiổm', 'kiểm'],
-  ['Bicu', 'Biểu'],
-  ['bicu', 'biểu'],
-  ['nirôc', 'nước'],
-  ['nircïc', 'nước'],
-  ['nirớc', 'nước'],
-  ['nutfc', 'nước'],
-  ['nircfc', 'nước'],
-  ['timg', 'từng'],
-  ['tiic', 'tức'],
-  ['câc', 'các'],
-  ['Câc', 'Các'],
-  ['vât', 'vật'],
-  ['Vât', 'Vật'],
-  ['nhât', 'nhất'],
-  ['màt', 'mắt'],
-  ['rât', 'rất'],
-  ['tât', 'tất'],
-  ['chât', 'chất'],
-  ['bênh', 'bệnh'],
-  ['Bênh', 'Bệnh'],
-  ['triêu', 'triệu'],
-  ['Triêu', 'Triệu'],
-  ['chiing', 'chứng'],
-  ['hiên', 'hiện'],
-  ['tirang', 'tượng'],
-  ['tirong', 'tượng'],
-  ['tirçmg', 'tượng'],
-  ['trirâc', 'trước'],
-  ['trirôc', 'trước'],
-  ['trutfc', 'trước'],
-  ['truâc', 'trước'],
-  ['tnrâc', 'trước'],
-  ['châin', 'chẩn'],
-  ['dieu', 'điều'],
-  ['phâi', 'phải'],
-  ['thây', 'thấy'],
-  ['thâp', 'thấp'],
-  ['hâp', 'hấp'],
-  ['câp', 'cấp'],
-]);
-
-function repairVietnameseOcrText(text: string): string {
-  const vnMatches = text.match(VIETNAMESE_DIACRITIC_RE);
-  if (!vnMatches || vnMatches.length < 40) {
-    return text;
-  }
-
-  return text
-    .replace(/\bPHÂN\s+(I{1,3}|IV|V)\b/g, 'PHẦN $1')
-    .replace(/(?<![\p{L}\p{N}])[\p{L}]{2,}(?![\p{L}\p{N}])/gu, (token) => {
-      return VIETNAMESE_OCR_TOKEN_MAP.get(token) ?? token;
-    });
 }
 
 export async function extractTextFromBuffer(

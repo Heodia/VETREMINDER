@@ -20,7 +20,11 @@
     "release:win": "node scripts/generate-icon.js && npm run build:all && electron-builder --win --x64 --publish always",
     "start:server": "node server.ts",
     "build:win": "node scripts/generate-icon.js && npm run build:all && electron-builder --win --x64 --publish never",
-    "generate-icon": "node scripts/generate-icon.js"
+    "generate-icon": "node scripts/generate-icon.js",
+    "export:standalone-data": "tsx scripts/export-standalone-data.ts --seed-dir server_data/seed_docs --out public/standalone-data --expected-count 6",
+    "build:standalone": "VITE_STANDALONE=1 vite build",
+    "build:standalone:pages": "VITE_STANDALONE=1 VITE_BASE_PATH=/VETREMINDER/ vite build",
+    "build:standalone:android": "VITE_STANDALONE=1 VITE_BASE_PATH=./ vite build && npx cap sync android"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -23,8 +23,8 @@ import {
 } from './LookupFeedbackStates';
 import { LookupStatsCounter } from './LookupStatsCounter';
 import { ProtocolDetailView } from './ProtocolDetailView';
-import { apiUrl, isMissingNativeApiBaseUrl } from '../lib/api';
-import { recordGlobalLookupIncrement } from '../lib/firebase';
+import { isMissingNativeApiBaseUrl, performLookup } from '../lib/api';
+import { queueUsageEvent } from '../lib/analytics';
 
 interface ProtocolLookupScreenProps {
   lookupStats: LookupStats | null;
@@ -130,30 +130,11 @@ export function ProtocolLookupScreen({
     const requestId = generateRequestId();
 
     try {
-      const response = await fetch(apiUrl('/api/lookup'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          question: trimmed,
-          requestId,
-          speciesFilter,
-          lookupFocus: 'protocol',
-        }),
+      const data = await performLookup({
+        question: trimmed, requestId, speciesFilter, lookupFocus: 'protocol', signal: controller.signal,
       });
 
-      const data = (await response.json()) as Partial<PublicLookupResponse> & { error?: string };
-
-      if (data.stats) {
-        onStatsChange(data.stats, 'local');
-      }
-
-      if (!response.ok) {
-        setErrorMessage(
-          data.error || 'Không thể xử lý yêu cầu tra cứu lúc này. Vui lòng thử lại sau.'
-        );
-        return;
-      }
+      if (data.stats) onStatsChange(data.stats, 'local');
 
       if (data.status && typeof data.answer === 'string') {
         setLastQuery(trimmed);
@@ -163,20 +144,11 @@ export function ProtocolLookupScreen({
         setSelectedProtocolId(data.structured?.protocols?.[0]?.id ?? null);
         setSelectedDrugId(data.structured?.drugs?.[0]?.id ?? null);
 
-        if (data.status === 'found' && data.counted !== false) {
-          const category: LookupCategory =
-            data.lookupCategory ??
-            (data.structured?.kind === 'drug' || data.structured?.kind === 'protocol'
-              ? data.structured.kind
-              : 'protocol');
-          void recordGlobalLookupIncrement(requestId, category, lookupStats ?? data.stats).then(
-            (synced) => {
-              if (synced) {
-                onStatsChange(synced, 'global');
-              }
-            }
-          );
-        }
+        const category: LookupCategory = data.lookupCategory ??
+          (data.structured?.kind === 'drug' || data.structured?.kind === 'protocol' ? data.structured.kind : 'protocol');
+        void queueUsageEvent({ requestId, category, status: data.status, seedStats: lookupStats ?? data.stats }).then((synced) => {
+          if (synced) onStatsChange(synced, 'global');
+        }).catch(() => undefined);
       } else {
         setErrorMessage('Phản hồi từ hệ thống không đầy đủ. Vui lòng thử lại.');
       }
@@ -184,7 +156,7 @@ export function ProtocolLookupScreen({
       if (err instanceof DOMException && err.name === 'AbortError') {
         setErrorMessage('Yêu cầu tra cứu mất quá nhiều thời gian phản hồi. Vui lòng thử lại.');
       } else {
-        setErrorMessage('Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại.');
+        setErrorMessage(err instanceof Error && err.message ? err.message : 'Không thể kết nối để tra cứu. Vui lòng kiểm tra mạng và thử lại.');
       }
     } finally {
       window.clearTimeout(timeoutId);

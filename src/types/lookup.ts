@@ -100,3 +100,29 @@ export interface PublicLookupResponse {
   relatedSuggestions?: DrugSuggestion[];
 }
 
+
+export type UsagePlatform = 'web' | 'pc' | 'android';
+
+export interface UsageEvent {
+  requestId: string;
+  platform: UsagePlatform;
+  appVersion: string;
+  category: LookupCategory;
+  status: LookupStatus;
+  date: string; // YYYY-MM-DD in Asia/Saigon
+}
+
+export interface UsageDailyStats {
+  date: string;
+  total: number;
+  web: number;
+  pc: number;
+  android: number;
+  drug: number;
+  protocol: number;
+  other: number;
+  found: number;
+  notFound: number;
+  policyBlocked: number;
+  updatedAt: string;
+}
