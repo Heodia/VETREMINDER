@@ -35,6 +35,6 @@ Không nhúng `GEMINI_API_KEY` vào bộ cài. Lần mở đầu tiên app hỏi
 
 ## Mã nguồn và tài liệu seed
 
-Mã nguồn đầy đủ `src/`, `server/` và `public/` đã được gộp vào bản Electron. Sáu PDF seed trong `server_data/seed_docs/` được đóng kèm bộ cài qua `extraResources`, nhưng bị `.gitignore` loại khỏi Git để tránh đẩy sách/tài liệu riêng lên GitHub. Vì vậy workflow GitHub chỉ tạo bộ cài có seed khi các PDF này được cấp riêng cho runner; nếu chỉ checkout repo, app vẫn build nhưng kho tài liệu ban đầu trống.
+Mã nguồn đầy đủ `src/`, `server/` và `public/` đã được gộp vào bản Electron. Sáu PDF seed trong `server_data/seed_docs/` được đóng kèm bộ cài qua `extraResources`, nhưng bị `.gitignore` loại khỏi Git để tránh đẩy sách/tài liệu riêng lên GitHub. Workflow phát hành tải kho seed từ link Google Drive công khai do chủ dự án cung cấp, kiểm tra đủ 6 PDF và hơn 50 MB trước khi đóng gói; nếu thiếu, workflow dừng thay vì phát hành bộ cài có kho tài liệu trống.
 
 Icon nguồn tạm thời nằm ở `assets/icon-source.png`; `scripts/generate-icon.js` sinh `assets/icon.png`, `build/icon.png` và `build/icon.ico`.
