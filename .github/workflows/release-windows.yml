@@ -1,0 +1,84 @@
+name: Build and Release Windows App
+
+# Giống PMQuanLy: mỗi lần đẩy code lên main, GitHub Actions tự tăng
+# phiên bản patch, build bộ cài Windows và phát hành lên GitHub Releases.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-main
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Determine next version
+        id: version
+        shell: pwsh
+        run: |
+          $packageVersion = node -p "require('./package.json').version"
+          $tags = git tag --list 'v[0-9]*.[0-9]*.[0-9]*' |
+            ForEach-Object { $_.TrimStart('v') } |
+            Where-Object { $_ -match '^\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_ }
+
+          if ($tags) {
+            $latest = [version]($tags | Select-Object -Last 1)
+            $nextVersion = "$($latest.Major).$($latest.Minor).$($latest.Build + 1)"
+          } else {
+            $nextVersion = $packageVersion
+          }
+
+          if (git tag --list "v$nextVersion") {
+            throw "Tag v$nextVersion already exists"
+          }
+
+          npm version $nextVersion --no-git-tag-version --allow-same-version
+          "version=$nextVersion" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing VETREMINDER v$nextVersion"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Build frontend, backend and icon
+        run: |
+          npm run build:all
+          node scripts/generate-icon.js
+
+      - name: Build and publish Windows installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --x64 --publish always
+
+      - name: Upload installers as workflow artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VETREMINDER-Windows-${{ steps.version.outputs.version }}
+          path: |
+            release/*.exe
+            release/*.msi
+            release/latest.yml
+          if-no-files-found: ignore
