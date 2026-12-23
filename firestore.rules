@@ -120,6 +120,105 @@ service cloud.firestore {
         );
     }
 
+
+    function isValidUsageEvent(data) {
+      return data.keys().hasAll(['platform', 'appVersion', 'category', 'status', 'date', 'createdAt'])
+        && data.keys().hasOnly(['platform', 'appVersion', 'category', 'status', 'date', 'createdAt'])
+        && data.platform in ['web', 'pc', 'android']
+        && data.appVersion is string
+        && data.appVersion.size() >= 1
+        && data.appVersion.size() <= 32
+        && data.appVersion.matches('^[0-9A-Za-z][0-9A-Za-z._+\\-]*$')
+        && data.category in ['drug', 'protocol', 'other']
+        && data.status in ['found', 'not_found', 'policy_blocked']
+        && data.date is string
+        && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.createdAt == request.time;
+    }
+
+    function usageDailyFields() {
+      return ['date', 'total', 'web', 'pc', 'android', 'drug', 'protocol', 'other',
+        'found', 'notFound', 'policyBlocked', 'lastEventId', 'updatedAt'];
+    }
+
+    function isValidUsageDaily(data, dateId) {
+      return data.keys().hasAll(usageDailyFields())
+        && data.keys().hasOnly(usageDailyFields())
+        && data.date == dateId
+        && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidCount(data.total)
+        && isValidCount(data.web) && isValidCount(data.pc) && isValidCount(data.android)
+        && isValidCount(data.drug) && isValidCount(data.protocol) && isValidCount(data.other)
+        && isValidCount(data.found) && isValidCount(data.notFound) && isValidCount(data.policyBlocked)
+        && data.total == data.web + data.pc + data.android
+        && data.total == data.drug + data.protocol + data.other
+        && data.total == data.found + data.notFound + data.policyBlocked
+        && data.lastEventId is string
+        && data.lastEventId.size() >= 8
+        && data.lastEventId.size() <= 128
+        && data.lastEventId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedAt == request.time;
+    }
+
+    function usageEventAfter(eventId) {
+      return getAfter(/databases/$(database)/documents/usage_events/$(eventId)).data;
+    }
+
+    function usageMatchesEvent(data, event) {
+      return data.date == event.date
+        && (
+          (event.platform == 'web' && data.web >= 1)
+          || (event.platform == 'pc' && data.pc >= 1)
+          || (event.platform == 'android' && data.android >= 1)
+        )
+        && (
+          (event.category == 'drug' && data.drug >= 1)
+          || (event.category == 'protocol' && data.protocol >= 1)
+          || (event.category == 'other' && data.other >= 1)
+        )
+        && (
+          (event.status == 'found' && data.found >= 1)
+          || (event.status == 'not_found' && data.notFound >= 1)
+          || (event.status == 'policy_blocked' && data.policyBlocked >= 1)
+        );
+    }
+
+    function isInitialUsageDaily(dateId) {
+      return incoming().total == 1
+        && !exists(/databases/$(database)/documents/usage_events/$(incoming().lastEventId))
+        && existsAfter(/databases/$(database)/documents/usage_events/$(incoming().lastEventId))
+        && usageMatchesEvent(incoming(), usageEventAfter(incoming().lastEventId));
+    }
+
+    function isAtomicUsageDailyIncrement(dateId) {
+      let event = usageEventAfter(incoming().lastEventId);
+      return incoming().date == existing().date
+        && incoming().lastEventId != existing().lastEventId
+        && !exists(/databases/$(database)/documents/usage_events/$(incoming().lastEventId))
+        && existsAfter(/databases/$(database)/documents/usage_events/$(incoming().lastEventId))
+        && event.date == dateId
+        && incoming().total == existing().total + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'total', 'web', 'pc', 'android', 'drug', 'protocol', 'other',
+          'found', 'notFound', 'policyBlocked', 'lastEventId', 'updatedAt'
+        ])
+        && (
+          (event.platform == 'web' && incoming().web == existing().web + 1 && incoming().pc == existing().pc && incoming().android == existing().android)
+          || (event.platform == 'pc' && incoming().pc == existing().pc + 1 && incoming().web == existing().web && incoming().android == existing().android)
+          || (event.platform == 'android' && incoming().android == existing().android + 1 && incoming().web == existing().web && incoming().pc == existing().pc)
+        )
+        && (
+          (event.category == 'drug' && incoming().drug == existing().drug + 1 && incoming().protocol == existing().protocol && incoming().other == existing().other)
+          || (event.category == 'protocol' && incoming().protocol == existing().protocol + 1 && incoming().drug == existing().drug && incoming().other == existing().other)
+          || (event.category == 'other' && incoming().other == existing().other + 1 && incoming().drug == existing().drug && incoming().protocol == existing().protocol)
+        )
+        && (
+          (event.status == 'found' && incoming().found == existing().found + 1 && incoming().notFound == existing().notFound && incoming().policyBlocked == existing().policyBlocked)
+          || (event.status == 'not_found' && incoming().notFound == existing().notFound + 1 && incoming().found == existing().found && incoming().policyBlocked == existing().policyBlocked)
+          || (event.status == 'policy_blocked' && incoming().policyBlocked == existing().policyBlocked + 1 && incoming().found == existing().found && incoming().notFound == existing().notFound)
+        );
+    }
+
     match /admin_activity/{activityId} {
       allow get: if isVerifiedAdmin() && isValidId(activityId);
       allow list: if isVerifiedAdmin() && resource.data.actorUid == request.auth.uid;
@@ -168,6 +267,27 @@ service cloud.firestore {
           || isAtomicCategoryIncrement()
         );
       allow delete: if false;
+    }
+
+
+    match /usage_daily/{dateId} {
+      allow get, list: if isVerifiedAdmin();
+      allow create: if isValidUsageDaily(incoming(), dateId) && isInitialUsageDaily(dateId);
+      allow update: if isValidUsageDaily(incoming(), dateId) && isAtomicUsageDailyIncrement(dateId);
+      allow delete: if false;
+    }
+
+    match /usage_events/{eventId} {
+      // Anonymous clients must read their random ID inside the dedupe transaction.
+      allow get: if isValidId(eventId) && eventId.size() >= 8;
+      allow list: if isVerifiedAdmin();
+      allow create: if isValidId(eventId)
+        && eventId.size() >= 8
+        && isValidUsageEvent(incoming())
+        && !exists(/databases/$(database)/documents/usage_events/$(eventId))
+        && existsAfter(/databases/$(database)/documents/usage_daily/$(incoming().date))
+        && getAfter(/databases/$(database)/documents/usage_daily/$(incoming().date)).data.lastEventId == eventId;
+      allow update, delete: if false;
     }
 
     match /lookup_events/{eventId} {

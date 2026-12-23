@@ -24,8 +24,8 @@ import {
 } from './LookupFeedbackStates';
 import { LookupStatsCounter } from './LookupStatsCounter';
 import { ProtocolDetailView } from './ProtocolDetailView';
-import { apiUrl, isMissingNativeApiBaseUrl } from '../lib/api';
-import { recordGlobalLookupIncrement } from '../lib/firebase';
+import { fetchDrugInitials, fetchDrugSuggestions, fetchDrugsByPrefix, isMissingNativeApiBaseUrl, performLookup } from '../lib/api';
+import { queueUsageEvent } from '../lib/analytics';
 
 interface DrugLookupScreenProps {
   lookupStats: LookupStats | null;
@@ -142,16 +142,8 @@ export function DrugLookupScreen({
   useEffect(() => {
     if (isMissingNativeApiBaseUrl()) return;
     const controller = new AbortController();
-    fetch(apiUrl('/api/drugs/suggest?initials=1'), {
-      cache: 'no-store',
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { initials?: string[] } | null) => {
-        if (data && Array.isArray(data.initials)) {
-          setAvailableInitials(data.initials);
-        }
-      })
+    fetchDrugInitials(controller.signal)
+      .then((initials) => setAvailableInitials(initials))
       .catch(() => {
         // Non-blocking enhancement
       });
@@ -195,18 +187,7 @@ export function DrugLookupScreen({
     const timer = window.setTimeout(async () => {
       setIsProbing(true);
       try {
-        const res = await fetch(
-          apiUrl(`/api/drugs/suggest?q=${encodeURIComponent(trimmed)}&limit=8`),
-          {
-            cache: 'no-store',
-            signal: controller.signal,
-          }
-        );
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          suggestions?: DrugSuggestion[];
-          hasExactOrPrefix?: boolean;
-        };
+        const data = await fetchDrugSuggestions(trimmed, 8, controller.signal);
         setLiveSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
         setHasExactOrPrefix(Boolean(data.hasExactOrPrefix));
         setHighlightedIdx(-1);
@@ -235,14 +216,7 @@ export function DrugLookupScreen({
     setSelectedInitial(letter);
     setIsLoadingPrefix(true);
     try {
-      const res = await fetch(
-        apiUrl(`/api/drugs/suggest?prefix=${encodeURIComponent(letter)}&limit=48`),
-        { cache: 'no-store' }
-      );
-      if (res.ok) {
-        const data = (await res.json()) as { suggestions?: DrugSuggestion[] };
-        setPrefixDrugs(Array.isArray(data.suggestions) ? data.suggestions : []);
-      }
+      setPrefixDrugs(await fetchDrugsByPrefix(letter, 48));
     } catch {
       setPrefixDrugs([]);
     } finally {
@@ -283,30 +257,11 @@ export function DrugLookupScreen({
     const requestId = generateRequestId();
 
     try {
-      const response = await fetch(apiUrl('/api/lookup'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          question: trimmed,
-          requestId,
-          speciesFilter,
-          lookupFocus: 'drug',
-        }),
+      const data = await performLookup({
+        question: trimmed, requestId, speciesFilter, lookupFocus: 'drug', signal: controller.signal,
       });
 
-      const data = (await response.json()) as Partial<PublicLookupResponse> & { error?: string };
-
-      if (data.stats) {
-        onStatsChange(data.stats, 'local');
-      }
-
-      if (!response.ok) {
-        setErrorMessage(
-          data.error || 'Không thể xử lý yêu cầu tra cứu lúc này. Vui lòng thử lại sau.'
-        );
-        return;
-      }
+      if (data.stats) onStatsChange(data.stats, 'local');
 
       if (data.status && typeof data.answer === 'string') {
         setLastQuery(trimmed);
@@ -314,26 +269,15 @@ export function DrugLookupScreen({
         setFallbackAnswer(data.answer);
         setStructured(data.structured ?? null);
         setNotFoundSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
-        setRelatedSuggestions(
-          Array.isArray(data.relatedSuggestions) ? data.relatedSuggestions : []
-        );
+        setRelatedSuggestions(Array.isArray(data.relatedSuggestions) ? data.relatedSuggestions : []);
         setSelectedDrugId(data.structured?.drugs?.[0]?.id ?? null);
         setSelectedProtocolId(data.structured?.protocols?.[0]?.id ?? null);
 
-        if (data.status === 'found' && data.counted !== false) {
-          const category: LookupCategory =
-            data.lookupCategory ??
-            (data.structured?.kind === 'drug' || data.structured?.kind === 'protocol'
-              ? data.structured.kind
-              : 'drug');
-          void recordGlobalLookupIncrement(requestId, category, lookupStats ?? data.stats).then(
-            (synced) => {
-              if (synced) {
-                onStatsChange(synced, 'global');
-              }
-            }
-          );
-        }
+        const category: LookupCategory = data.lookupCategory ??
+          (data.structured?.kind === 'drug' || data.structured?.kind === 'protocol' ? data.structured.kind : 'drug');
+        void queueUsageEvent({ requestId, category, status: data.status, seedStats: lookupStats ?? data.stats }).then((synced) => {
+          if (synced) onStatsChange(synced, 'global');
+        }).catch(() => undefined);
       } else {
         setErrorMessage('Phản hồi từ hệ thống không đầy đủ. Vui lòng thử lại.');
       }
@@ -341,7 +285,7 @@ export function DrugLookupScreen({
       if (err instanceof DOMException && err.name === 'AbortError') {
         setErrorMessage('Yêu cầu tra cứu mất quá nhiều thời gian phản hồi. Vui lòng thử lại.');
       } else {
-        setErrorMessage('Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại.');
+        setErrorMessage(err instanceof Error && err.message ? err.message : 'Không thể kết nối để tra cứu. Vui lòng kiểm tra mạng và thử lại.');
       }
     } finally {
       window.clearTimeout(timeoutId);

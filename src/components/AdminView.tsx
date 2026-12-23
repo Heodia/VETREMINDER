@@ -25,6 +25,7 @@ import {
 } from '../lib/firebase';
 import { apiUrl } from '../lib/api';
 import type { LookupStats } from '../types/lookup';
+import { UsageStatsPanel } from './UsageStatsPanel';
 
 interface AdminDocMeta {
   id: string;
@@ -741,6 +742,8 @@ export function AdminView({
           </button>
         </div>
       </div>
+
+      <div className="mt-6"><UsageStatsPanel /></div>
 
       {/* Metrics Grid */}
       <section

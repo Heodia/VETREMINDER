@@ -32,3 +32,6 @@ server_data/*.db
 server_data/*.db-shm
 server_data/*.db-wal
 server_data/uploads/
+
+# Generated standalone seed data (created in CI, not committed)
+public/standalone-data/

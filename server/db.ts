@@ -3,6 +3,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { LookupCategory, LookupStats } from '../src/types/lookup.ts';
+import {
+  chunkText,
+  cleanExtractedText,
+  extractCoverTitleHint as extractCoverTitleHintFromText,
+  normalizeVietnamese,
+} from '../src/lib/standalone/textProcessing.ts';
+
+export { chunkText, cleanExtractedText, normalizeVietnamese };
 
 export type LookupStatus = 'found' | 'not_found' | 'policy_blocked';
 
@@ -343,94 +351,6 @@ if (migratedMeta?.value !== 'true') {
     );
   });
   migrateStatsTx.immediate();
-}
-
-export function normalizeVietnamese(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/đ/g, 'd')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-export function cleanExtractedText(raw: string): string {
-  return raw
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .replace(/\u0000/g, '')
-    .replace(/To remove this message,?\s*purchase the\s*product at www\.SolidDocuments\.com/gi, '')
-    .replace(/To remove this message,?\s*purchase the\b/gi, '')
-    .replace(/product at www\.SolidDocuments\.com/gi, '')
-    .replace(/This document was created using\s*(?:SOLID\s*)?(?:CONVERTER\s*PDF)?/gi, '')
-    .replace(/^\s*(?:SOLID\s+CONVERTER\s+PDF|CONVERTER\s+PDF|SOLID)\s*$/gim, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-export function chunkText(text: string, maxChars = 1100, overlapChars = 160): string[] {
-  const cleaned = cleanExtractedText(text);
-  if (!cleaned) return [];
-  if (cleaned.length <= maxChars) return [cleaned];
-
-  const paragraphs = cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-  const chunks: string[] = [];
-  let buffer = '';
-
-  const pushWithOverlap = (piece: string) => {
-    const trimmed = piece.trim();
-    if (!trimmed) return;
-    chunks.push(trimmed);
-  };
-
-  for (const para of paragraphs) {
-    if (para.length > maxChars) {
-      if (buffer) {
-        pushWithOverlap(buffer);
-        buffer = '';
-      }
-      // Split oversized paragraph by lines or sentences with sliding overlap
-      let start = 0;
-      while (start < para.length) {
-        let end = Math.min(start + maxChars, para.length);
-        if (end < para.length) {
-          const lastBreak = Math.max(
-            para.lastIndexOf('\n', end),
-            para.lastIndexOf('. ', end),
-            para.lastIndexOf('; ', end),
-            para.lastIndexOf(' ', end)
-          );
-          if (lastBreak > start + Math.floor(maxChars * 0.5)) {
-            end = lastBreak + 1;
-          }
-        }
-        pushWithOverlap(para.slice(start, end));
-        if (end >= para.length) break;
-        start = Math.max(start + 1, end - overlapChars);
-      }
-      continue;
-    }
-
-    const candidate = buffer ? `${buffer}\n\n${para}` : para;
-    if (candidate.length <= maxChars) {
-      buffer = candidate;
-    } else {
-      pushWithOverlap(buffer);
-      const tail = buffer.slice(-overlapChars).trim();
-      buffer = tail ? `${tail}\n\n${para}` : para;
-      if (buffer.length > maxChars) {
-        buffer = para;
-      }
-    }
-  }
-
-  if (buffer) {
-    pushWithOverlap(buffer);
-  }
-
-  return chunks;
 }
 
 export function getMeta(key: string): string | null {
@@ -1066,34 +986,11 @@ export interface RetrievedPassage {
 }
 
 function extractCoverTitleHint(docId: string, docTitle: string): string | undefined {
-  if (!docTitle.toLowerCase().startsWith('tài liệu nội bộ')) {
-    return undefined;
-  }
+  if (!docTitle.toLowerCase().startsWith('tài liệu nội bộ')) return undefined;
   const firstChunk = db
-    .prepare(
-      `SELECT content FROM document_chunks WHERE document_id = ? AND chunk_index = 0 LIMIT 1`
-    )
+    .prepare(`SELECT content FROM document_chunks WHERE document_id = ? AND chunk_index = 0 LIMIT 1`)
     .get(docId) as { content: string } | undefined;
-  if (!firstChunk?.content) return undefined;
-
-  const firstLines = firstChunk.content
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .slice(0, 8)
-    .join(' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  // Only expose cover hint when opening lines contain an explicit book/document header (not raw TOC lines)
-  if (
-    /formulary|bsava|plumb|handbook|nội khoa|chẩn đoán|sách|eduviet|eduvêt|lưu hành/i.test(
-      firstLines
-    )
-  ) {
-    return firstLines.slice(0, 180);
-  }
-  return undefined;
+  return extractCoverTitleHintFromText(docTitle, firstChunk?.content);
 }
 
 export interface SearchPassagesOptions {
