@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   release-windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
 
     steps:
       - name: Checkout source code
@@ -30,6 +30,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: Setup Python for native modules
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
       - name: Determine next version
         id: version

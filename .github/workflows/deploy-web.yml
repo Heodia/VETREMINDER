@@ -1,0 +1,49 @@
+name: Deploy Web App
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Download seed documents
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -L --fail 'https://drive.usercontent.google.com/download?id=1InF25f5g0ToaLljPIVJkXQ25yKc9Tf0C&export=download&confirm=t' -o /tmp/seed-source.zip
+          test "$(stat -c%s /tmp/seed-source.zip)" -gt 50000000
+          mkdir -p /tmp/seed-source server_data/seed_docs
+          unzip -o /tmp/seed-source.zip 'server_data/seed_docs/*.pdf' -d /tmp/seed-source
+          cp /tmp/seed-source/server_data/seed_docs/*.pdf server_data/seed_docs/
+          test "$(find server_data/seed_docs -name '*.pdf' | wc -l)" -eq 6
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run export:standalone-data
+      - run: npm run build:standalone:pages
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deployment
+        uses: actions/deploy-pages@v4
