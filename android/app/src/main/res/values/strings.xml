@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Tra cứu quy trình điều trị &amp; thuốc theo sách</string>
+    <string name="app_short_name">Tra cứu theo sách</string>
+    <string name="title_activity_main">Tra cứu theo sách</string>
+    <string name="package_name">vn.qlcn.tracuusach</string>
+    <string name="custom_url_scheme">vn.qlcn.tracuusach</string>
+</resources>

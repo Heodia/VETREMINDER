@@ -9,9 +9,10 @@ import {
   deleteDocument,
   getAdminDocument,
   getKnowledgeSummary,
-  getTotalLookups,
+  getLookupStats,
   listAdminDocuments,
   updateDocument,
+  updateLegacyLookupCounts,
 } from './server/db.ts';
 import { LookupServiceError, processPublicLookup } from './server/lookupService.ts';
 import {
@@ -28,8 +29,34 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const STATIC_DIR = process.env.STATIC_DIR || path.resolve(__dirname, 'dist');
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+function resolveServerPort(): number {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--port' && args[i + 1]) {
+      const parsed = Number(args[i + 1]);
+      if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) return parsed;
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) return parsed;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  if (Number.isInteger(envPort) && envPort > 0 && envPort < 65536) {
+    // In dev preview containers, Cloud Run sets PORT=8080 (occupied by nginx) while dev server expects 3000
+    if (!IS_PROD && envPort === 8080) {
+      return 3000;
+    }
+    return envPort;
+  }
+  return 3000;
+}
+
+const PORT = resolveServerPort();
 
 const app = express();
 app.disable('x-powered-by');
@@ -129,8 +156,10 @@ app.use('/api', (req: Request, res: Response, next: NextFunction) => {
 
 app.get('/api/stats', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
+  const stats = getLookupStats();
   res.json({
-    totalLookups: getTotalLookups(),
+    ...stats,
+    stats,
   });
 });
 
@@ -191,53 +220,65 @@ app.post('/api/lookup', async (req: Request, res: Response) => {
       body.lookupFocus === 'protocol' || body.lookupFocus === 'drug' ? body.lookupFocus : 'auto';
 
     if (!question) {
+      const stats = getLookupStats();
       res.status(400).json({
         error: 'Vui lòng nhập câu hỏi trước khi tra cứu.',
-        totalLookups: getTotalLookups(),
+        totalLookups: stats.totalLookups,
+        stats,
       });
       return;
     }
 
     if (question.length > 1000) {
+      const stats = getLookupStats();
       res.status(400).json({
         error: 'Câu hỏi quá dài (tối đa 1.000 ký tự). Vui lòng rút gọn và thử lại.',
-        totalLookups: getTotalLookups(),
+        totalLookups: stats.totalLookups,
+        stats,
       });
       return;
     }
 
     if (!requestId || requestId.length < 8 || requestId.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(requestId)) {
+      const stats = getLookupStats();
       res.status(400).json({
         error: 'Mã yêu cầu không hợp lệ.',
-        totalLookups: getTotalLookups(),
+        totalLookups: stats.totalLookups,
+        stats,
       });
       return;
     }
 
     const result = await processPublicLookup(question, requestId, { speciesFilter, lookupFocus });
 
-    // Strictly return ONLY answer, status, totalLookups, structured display fields, and active-ingredient suggestions
+    // Strictly return ONLY answer, status, lookup stats, structured display fields, and active-ingredient suggestions
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       status: result.status,
       answer: result.answer,
       totalLookups: result.totalLookups,
+      ...(result.lookupCategory ? { lookupCategory: result.lookupCategory } : {}),
+      ...(typeof result.counted === 'boolean' ? { counted: result.counted } : {}),
+      ...(result.stats ? { stats: result.stats } : {}),
       ...(result.structured ? { structured: result.structured } : {}),
       ...(result.suggestions ? { suggestions: result.suggestions } : {}),
       ...(result.relatedSuggestions ? { relatedSuggestions: result.relatedSuggestions } : {}),
     });
   } catch (err) {
     console.error('Lookup error:', err);
+    const stats = getLookupStats();
     if (err instanceof LookupServiceError) {
       res.status(err.statusCode).json({
         error: err.message,
-        totalLookups: getTotalLookups(),
+        totalLookups: stats.totalLookups,
+        stats,
       });
       return;
     }
     res.status(500).json({
       error: 'Không thể xử lý yêu cầu tra cứu vào lúc này. Vui lòng thử lại sau.',
-      totalLookups: getTotalLookups(),
+      totalLookups: stats.totalLookups,
+      stats,
     });
   }
 });
@@ -248,9 +289,11 @@ app.post('/api/lookup', async (req: Request, res: Response) => {
 
 app.get('/api/admin/me', requireAdmin, (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
+  const stats = getLookupStats();
   res.json({
     admin: req.adminUser,
-    totalLookups: getTotalLookups(),
+    totalLookups: stats.totalLookups,
+    stats,
     summary: {
       ...getKnowledgeSummary(),
       indexing: isInitialIndexingInProgress(),
@@ -258,11 +301,55 @@ app.get('/api/admin/me', requireAdmin, (req: Request, res: Response) => {
   });
 });
 
-app.get('/api/admin/documents', requireAdmin, (_req: Request, res: Response) => {
+app.put('/api/admin/stats/legacy', requireAdmin, (req: Request, res: Response) => {
+  const body = req.body as {
+    legacyDrugLookups?: unknown;
+    legacyProtocolLookups?: unknown;
+    legacyOtherLookups?: unknown;
+  };
+
+  const parseCount = (val: unknown): number | null => {
+    if (val === undefined || val === null || val === '') return 0;
+    const num = typeof val === 'number' ? val : Number(val);
+    if (!Number.isInteger(num) || num < 0 || num > 100_000_000) return null;
+    return num;
+  };
+
+  const legacyDrugLookups = parseCount(body.legacyDrugLookups);
+  const legacyProtocolLookups = parseCount(body.legacyProtocolLookups);
+  const legacyOtherLookups = parseCount(body.legacyOtherLookups);
+
+  if (
+    legacyDrugLookups === null ||
+    legacyProtocolLookups === null ||
+    legacyOtherLookups === null
+  ) {
+    res.status(400).json({
+      error: 'Số lượt tra cứu phiên bản cũ phải là số nguyên không âm hợp lệ.',
+    });
+    return;
+  }
+
+  const stats = updateLegacyLookupCounts({
+    legacyDrugLookups,
+    legacyProtocolLookups,
+    legacyOtherLookups,
+  });
+
   res.setHeader('Cache-Control', 'no-store');
   res.json({
+    totalLookups: stats.totalLookups,
+    stats,
+  });
+});
+
+app.get('/api/admin/documents', requireAdmin, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const stats = getLookupStats();
+  res.json({
     documents: listAdminDocuments(),
-    totalLookups: getTotalLookups(),
+    totalLookups: stats.totalLookups,
+    stats,
     summary: {
       ...getKnowledgeSummary(),
       indexing: isInitialIndexingInProgress(),
@@ -501,26 +588,37 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 async function startServer() {
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const viteReady = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: {
+          middlewareMode: true,
+          ...(process.env.DISABLE_HMR === 'true' ? { hmr: false, watch: null } : {}),
+        },
+        appType: 'spa',
+      })
+    );
+    app.use((req, res, next) => {
+      viteReady
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
     });
-    app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = STATIC_DIR;
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Tra cứu quy trình điều trị & thuốc theo sách server listening on http://0.0.0.0:${PORT}`);
-    // Begin indexing private seed PDFs in background only after PORT is listening
-    startInitialSeedInBackground().catch((err) => {
-      console.error('Background seed error:', err);
-    });
+  app.listen(PORT, HOST, () => {
+    console.log(`Tra cứu quy trình điều trị & thuốc theo sách server listening on http://${HOST}:${PORT}`);
+    // Defer initial background PDF indexing slightly so server readiness checks finish cleanly first
+    const seedTimer = setTimeout(() => {
+      startInitialSeedInBackground().catch((err) => {
+        console.error('Background seed error:', err);
+      });
+    }, 1500);
+    seedTimer.unref();
   });
 }
 
