@@ -56,6 +56,29 @@ jobs:
           "version=$nextVersion" >> $env:GITHUB_OUTPUT
           Write-Host "Releasing VETREMINDER v$nextVersion"
 
+      - name: Download seed documents
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'vetreminder-seed-source.zip'
+          $extractDir = Join-Path $env:RUNNER_TEMP 'vetreminder-seed-source'
+          $uri = 'https://drive.usercontent.google.com/download?id=1InF25f5g0ToaLljPIVJkXQ25yKc9Tf0C&export=download&confirm=t'
+          Invoke-WebRequest -Uri $uri -OutFile $archive
+          if ((Get-Item $archive).Length -lt 50MB) {
+            throw 'Seed archive downloaded from Google Drive is unexpectedly small.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $extractDir -Force
+          $sourceSeedDir = Join-Path $extractDir 'server_data\seed_docs'
+          $targetSeedDir = Join-Path $PWD 'server_data\seed_docs'
+          New-Item -ItemType Directory -Force -Path $targetSeedDir | Out-Null
+          Copy-Item -Path (Join-Path $sourceSeedDir '*.pdf') -Destination $targetSeedDir -Force
+          $pdfs = Get-ChildItem -LiteralPath $targetSeedDir -Filter '*.pdf'
+          $totalBytes = ($pdfs | Measure-Object -Property Length -Sum).Sum
+          Write-Host "Seed PDFs: $($pdfs.Count), bytes: $totalBytes"
+          if ($pdfs.Count -ne 6 -or $totalBytes -lt 50MB) {
+            throw 'Seed document verification failed; refusing to publish an empty library.'
+          }
+
       - name: Install dependencies
         run: npm ci
 
@@ -66,6 +89,38 @@ jobs:
         run: |
           npm run build:all
           node scripts/generate-icon.js
+
+      - name: Smoke test backend
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:NODE_ENV = 'production'
+          $env:HOST = '127.0.0.1'
+          $env:PORT = '3217'
+          $env:STATIC_DIR = Join-Path $PWD 'dist'
+          $env:DATABASE_PATH = Join-Path $env:RUNNER_TEMP 'vetreminder-smoke\app.db'
+          $env:SEED_DOCS_DIR = Join-Path $PWD 'server_data\seed_docs'
+          $env:FIREBASE_CONFIG_PATH = Join-Path $PWD 'firebase-applet-config.json'
+          New-Item -ItemType Directory -Force -Path (Split-Path $env:DATABASE_PATH) | Out-Null
+          $process = Start-Process -FilePath 'node' -ArgumentList 'dist-server/server.mjs' -PassThru -WindowStyle Hidden
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $stats = Invoke-RestMethod -Uri 'http://127.0.0.1:3217/api/stats' -TimeoutSec 2
+                $ready = $true
+                break
+              } catch {
+                Start-Sleep -Seconds 1
+              }
+            }
+            if (-not $ready) { throw 'Backend smoke test did not become ready.' }
+            $html = Invoke-WebRequest -Uri 'http://127.0.0.1:3217/' -TimeoutSec 5
+            if ($html.StatusCode -ne 200) { throw 'Frontend smoke test failed.' }
+            Write-Host 'Backend and frontend smoke tests passed.'
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
 
       - name: Build and publish Windows installers
         env:
