@@ -1,51 +1,153 @@
 {
-  "name": "react-example",
+  "name": "vetreminder",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "node server.ts",
-    "build": "vite build",
+    "start": "electron .",
+    "build": "npm run build:all",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist dist-server release",
     "lint": "tsc --noEmit",
-    "cap:sync": "npm run build && npx cap sync android",
-    "cap:open:android": "npx cap open android"
+    "cap:sync": "npm run build:web && npx cap sync android",
+    "cap:open:android": "npx cap open android",
+    "build:all": "npm run build:web && npm run build:server",
+    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=dist-server/server.mjs",
+    "build:web": "vite build",
+    "dist:win": "npm run build:all && electron-builder --win --x64 --publish never",
+    "electron:dev": "npm run build:all && electron .",
+    "release:win": "node scripts/generate-icon.js && npm run build:all && electron-builder --win --x64 --publish always",
+    "start:server": "node server.ts",
+    "build:win": "node scripts/generate-icon.js && npm run build:all && electron-builder --win --x64 --publish never",
+    "generate-icon": "node scripts/generate-icon.js"
   },
   "dependencies": {
+    "@google/genai": "^2.4.0",
+    "better-sqlite3": "^13.2.0",
+    "dotenv": "^17.2.3",
+    "electron-updater": "^6.6.2",
+    "express": "^4.21.2",
+    "firebase-admin": "^14.6.0",
+    "multer": "^2.5.0",
+    "unpdf": "^3.1.0"
+  },
+  "devDependencies": {
     "@capacitor/android": "^8.7.1",
     "@capacitor/cli": "^8.7.1",
     "@capacitor/core": "^8.7.1",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
-    "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/better-sqlite3": "^9.6.0",
+    "@types/express": "^4.17.21",
     "@types/multer": "^2.3.0",
-    "@vitejs/plugin-react": "^6.1.1",
-    "better-sqlite3": "^13.2.0",
-    "dotenv": "^17.2.3",
-    "eslint": "^10.17.0",
-    "express": "^4.21.2",
-    "firebase": "^13.5.1",
-    "firebase-admin": "^14.6.0",
-    "lucide-react": "^0.546.0",
-    "motion": "^12.23.24",
-    "multer": "^2.5.0",
-    "react": "^19.0.1",
-    "react-dom": "^19.0.1",
-    "unpdf": "^3.1.0",
-    "vite": "^8.3.0"
-  },
-  "devDependencies": {
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
     "autoprefixer": "^10.4.21",
+    "electron": "33.4.11",
+    "electron-builder": "25.1.8",
     "esbuild": "^0.28.0",
+    "eslint": "^10.17.0",
+    "firebase": "^13.5.1",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "sharp": "^0.34.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "vite": "^8.3.0"
+  },
+  "description": "Tra cứu quy trình điều trị và thuốc thú y theo sách",
+  "main": "electron/main.cjs",
+  "author": "TRUNG HUỲNH — BÁC SĨ THÚ Y",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Heodia/VETREMINDER.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "build": {
+    "appId": "com.heodia.vetreminder",
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**"
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "assets/icon.png",
+      "dist/**/*",
+      "dist-server/**/*",
+      "package.json",
+      "firebase-applet-config.json"
+    ],
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "oneClick": false,
+      "perMachine": false,
+      "artifactName": "VETREMINDER-Windows-x64-${version}-Setup.exe",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "productName": "VETREMINDER",
+    "publish": {
+      "owner": "Heodia",
+      "provider": "github",
+      "releaseType": "release",
+      "repo": "VETREMINDER"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": true,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "msi",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "VETREMINDER-Windows-x64-${version}-Setup.exe"
+    },
+    "msi": {
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": false,
+      "artifactName": "VETREMINDER-Windows-x64-${version}.msi"
+    },
+    "portable": {
+      "artifactName": "VETREMINDER-Windows-x64-${version}-Portable.exe"
+    },
+    "extraResources": [
+      {
+        "from": "server_data/seed_docs",
+        "to": "server_data/seed_docs",
+        "filter": [
+          "**/*.pdf"
+        ]
+      }
+    ]
   }
 }

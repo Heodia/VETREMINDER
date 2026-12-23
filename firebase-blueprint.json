@@ -34,12 +34,91 @@
         }
       },
       "required": ["actorUid", "action", "summary", "documentCount", "createdAt"]
+    },
+    "PublicLookupStats": {
+      "title": "PublicLookupStats",
+      "description": "Global shared lookup counter synchronized across all accounts, sessions, browsers, and deployment links.",
+      "type": "object",
+      "properties": {
+        "currentDrugLookups": {
+          "type": "integer",
+          "description": "Successful drug and dosage lookups in the current app version."
+        },
+        "currentProtocolLookups": {
+          "type": "integer",
+          "description": "Successful treatment protocol lookups in the current app version."
+        },
+        "currentOtherLookups": {
+          "type": "integer",
+          "description": "Unclassified successful lookups in the current app version."
+        },
+        "legacyDrugLookups": {
+          "type": "integer",
+          "description": "Carried-over drug lookups from previous app versions."
+        },
+        "legacyProtocolLookups": {
+          "type": "integer",
+          "description": "Carried-over treatment protocol lookups from previous app versions."
+        },
+        "legacyOtherLookups": {
+          "type": "integer",
+          "description": "Carried-over unclassified lookups from previous app versions."
+        },
+        "lastEventId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the most recent atomic lookup event applied (or 'init' on initial creation)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest counter update."
+        }
+      },
+      "required": [
+        "currentDrugLookups",
+        "currentProtocolLookups",
+        "currentOtherLookups",
+        "legacyDrugLookups",
+        "legacyProtocolLookups",
+        "legacyOtherLookups",
+        "lastEventId",
+        "updatedAt"
+      ]
+    },
+    "LookupEvent": {
+      "title": "LookupEvent",
+      "description": "Idempotent receipt keyed by requestId ensuring each successful lookup increments the shared global counter at most once.",
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "enum": ["drug", "protocol", "other"],
+          "description": "Classified category of the successful lookup."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of when the lookup event was recorded."
+        }
+      },
+      "required": ["category", "createdAt"]
     }
   },
   "firestore": {
     "/admin_activity/{activityId}": {
       "schema": { "$ref": "#/entities/AdminActivity" },
       "description": "Admin-only audit trail of internal knowledge repository updates."
+    },
+    "/public_stats/{statsId}": {
+      "schema": { "$ref": "#/entities/PublicLookupStats" },
+      "description": "Singleton global lookup counter document at /public_stats/global."
+    },
+    "/lookup_events/{eventId}": {
+      "schema": { "$ref": "#/entities/LookupEvent" },
+      "description": "Idempotency receipt documents preventing duplicate increments per requestId."
     }
   }
 }

@@ -14,6 +14,10 @@ service cloud.firestore {
       return request.resource.data;
     }
 
+    function existing() {
+      return resource.data;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -43,10 +47,138 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidCount(val) {
+      return val is int && val >= 0 && val <= 100000000;
+    }
+
+    function isValidPublicLookupStats(data) {
+      return data.keys().hasAll([
+          'currentDrugLookups',
+          'currentProtocolLookups',
+          'currentOtherLookups',
+          'legacyDrugLookups',
+          'legacyProtocolLookups',
+          'legacyOtherLookups',
+          'lastEventId',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'currentDrugLookups',
+          'currentProtocolLookups',
+          'currentOtherLookups',
+          'legacyDrugLookups',
+          'legacyProtocolLookups',
+          'legacyOtherLookups',
+          'lastEventId',
+          'updatedAt'
+        ])
+        && isValidCount(data.currentDrugLookups)
+        && isValidCount(data.currentProtocolLookups)
+        && isValidCount(data.currentOtherLookups)
+        && isValidCount(data.legacyDrugLookups)
+        && isValidCount(data.legacyProtocolLookups)
+        && isValidCount(data.legacyOtherLookups)
+        && data.lastEventId is string
+        && data.lastEventId.size() >= 4
+        && data.lastEventId.size() <= 128
+        && data.lastEventId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedAt == request.time;
+    }
+
+    function isValidLookupEvent(data) {
+      return data.keys().hasAll(['category', 'createdAt'])
+        && data.keys().hasOnly(['category', 'createdAt'])
+        && data.category is string
+        && data.category in ['drug', 'protocol', 'other']
+        && data.createdAt == request.time;
+    }
+
+    function isAtomicCategoryIncrement() {
+      return incoming().lastEventId != existing().lastEventId
+        && incoming().lastEventId.size() >= 8
+        && !exists(/databases/$(database)/documents/lookup_events/$(incoming().lastEventId))
+        && existsAfter(/databases/$(database)/documents/lookup_events/$(incoming().lastEventId))
+        && incoming().legacyDrugLookups == existing().legacyDrugLookups
+        && incoming().legacyProtocolLookups == existing().legacyProtocolLookups
+        && incoming().legacyOtherLookups == existing().legacyOtherLookups
+        && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentDrugLookups', 'lastEventId', 'updatedAt'])
+            && incoming().currentDrugLookups == existing().currentDrugLookups + 1
+            && getAfter(/databases/$(database)/documents/lookup_events/$(incoming().lastEventId)).data.category == 'drug'
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentProtocolLookups', 'lastEventId', 'updatedAt'])
+            && incoming().currentProtocolLookups == existing().currentProtocolLookups + 1
+            && getAfter(/databases/$(database)/documents/lookup_events/$(incoming().lastEventId)).data.category == 'protocol'
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentOtherLookups', 'lastEventId', 'updatedAt'])
+            && incoming().currentOtherLookups == existing().currentOtherLookups + 1
+            && getAfter(/databases/$(database)/documents/lookup_events/$(incoming().lastEventId)).data.category == 'other'
+          )
+        );
+    }
+
     match /admin_activity/{activityId} {
       allow get: if isVerifiedAdmin() && isValidId(activityId);
       allow list: if isVerifiedAdmin() && resource.data.actorUid == request.auth.uid;
       allow create: if isVerifiedAdmin() && isValidId(activityId) && isValidAdminActivity(incoming());
+      allow update, delete: if false;
+    }
+
+    match /public_stats/{statsId} {
+      allow get: if statsId == 'global' && isValidId(statsId);
+      allow list: if false;
+      allow create: if statsId == 'global'
+        && isValidId(statsId)
+        && isValidPublicLookupStats(incoming())
+        && (
+          incoming().lastEventId == 'init'
+          || (
+            incoming().lastEventId.size() >= 8
+            && !exists(/databases/$(database)/documents/lookup_events/$(incoming().lastEventId))
+            && existsAfter(/databases/$(database)/documents/lookup_events/$(incoming().lastEventId))
+          )
+        )
+        && (
+          isVerifiedAdmin()
+          || (
+            incoming().legacyDrugLookups == 0
+            && incoming().legacyProtocolLookups == 0
+            && incoming().legacyOtherLookups == 0
+            && incoming().currentDrugLookups <= 100
+            && incoming().currentProtocolLookups <= 100
+            && incoming().currentOtherLookups <= 100
+          )
+        );
+      allow update: if statsId == 'global'
+        && isValidId(statsId)
+        && isValidPublicLookupStats(incoming())
+        && (
+          (
+            isVerifiedAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'legacyDrugLookups',
+              'legacyProtocolLookups',
+              'legacyOtherLookups',
+              'updatedAt'
+            ])
+          )
+          || isAtomicCategoryIncrement()
+        );
+      allow delete: if false;
+    }
+
+    match /lookup_events/{eventId} {
+      allow get: if isValidId(eventId) && eventId.size() >= 8;
+      allow list: if false;
+      allow create: if isValidId(eventId)
+        && eventId.size() >= 8
+        && isValidLookupEvent(incoming())
+        && !exists(/databases/$(database)/documents/lookup_events/$(eventId))
+        && existsAfter(/databases/$(database)/documents/public_stats/global)
+        && getAfter(/databases/$(database)/documents/public_stats/global).data.lastEventId == eventId;
       allow update, delete: if false;
     }
   }
